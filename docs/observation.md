@@ -15,10 +15,20 @@
 voiture, `is_flipping`, `air_time_since_jump`, `wheels_contact`, `last_controls` : le client de jeu construit la même
 observation que l'entraînement (`rl_env::build_obs`).
 
-## Table d'actions : 90
+## Table d'actions : 144
 
-Les 78 premières sont inchangées ; 78–89 = les 12 actions du sol avec **frein à main** (virages glissés, demi-tours),
-dans l'ordre des 12 du sol.
+Les 90 premières sont inchangées (indices 0–89) : les 78 d'origine, puis 78–89 = les 12 actions du sol avec **frein à
+main** (virages glissés, demi-tours), dans l'ordre des 12 du sol.
+
+Les 54 suivantes (90–143) sont des **niveaux analogiques ±0,5**, en fin de table pour ne pas décaler les indices :
+- **18 actions au sol** : accélérateur ou direction à ±0,5 (dont 2 avec boost : accélérateur à 1, direction ±0,5) ;
+- **36 actions aériennes** : roulis ±0,5 × tangage {−1, 0, 1} × lacet {−1, 0, 1} × boost (2 × 3 × 3 × 2).
+
+Pas de ±0,5 sur tangage ni lacet, et pas de niveau analogique avec frein à main ou saut : sans cette restriction la
+table dépasserait nettement 144 actions. Les actions ajoutées ont toujours une voisine entière (`ActionTable::parent`).
+
+**Démonstrations et clonage** : `rl_env::demo::nearest_action` ne choisit que parmi les 90 premières (`N_ACTIONS_V2`).
+Les démonstrations n'ont donc que des actions entières, comme l'expert qui les joue.
 
 ## Compatibilité (chirurgie de poids)
 
@@ -30,7 +40,15 @@ Un réseau de 43 entrées / 78 actions (checkpoint ou `policy.safetensors` de pr
 - `rst bot pull`, `rst watch --vs-bot`, `rst play --vs-bot` acceptent encore l'ancien export (43/78 : observation tronquée,
   frein à main jamais choisi) et le nouveau (89/90). Test : `v2_checkpoint_keeps_greedy_actions_and_values` (≥ 99 % d'actions
   gloutonnes identiques sur 1 000 états).
-- `policy.json` : `action_table` = `rlgym-90`.
+
+Un réseau de 89 entrées / 90 actions (v3, prod d'avant la v4) passe à 144 sorties sans changer ses décisions :
+- chaque action analogique reçoit une **copie des poids** et du biais de son action entière voisine, avec un biais de
+  sortie **−8** (`rl_env::ANALOG_LOGIT_GAP`, e^−8 ≈ 3,4·10⁻⁴) : sa probabilité est négligeable au départ ;
+- les probabilités des anciennes actions changent de **moins de 1 %** ;
+- `policy.json` : `action_table` = `rlgym-144` pour une politique de 144 actions (`rlgym-90` pour les anciennes).
+
+Formats lisibles par les clients (observation / actions) : **43/78**, **89/90** et **89/144** (courant). Un autre nombre
+d'actions est refusé (« politique incompatible »).
 
 ## Récompense de boost (paliers 5 et 6 seulement, hors drills)
 
@@ -62,3 +80,18 @@ de départ aléatoire). Les deux runs n'ont pas eu la même charge CPU (168 k vs
 
 Lecture : pas de régression du taux de but ; en 9 min les ramassages ne changent pas encore nettement (la politique est
 figée un tiers du temps et le bot reste à 0 de boost ~80 % du temps : marge de progrès, à suivre via `trainer_boost_*` en prod).
+
+## Plan de déploiement (table de 144)
+
+1. **Sauvegarder avant** : `cp -a /data/run /data/sauvegarde-table144-AAAAMMJJ` (checkpoints, `stage`, `policy.json`,
+   `explore.json`). C'est le retour arrière : restaurer ce dossier dans `/data/run` puis redéployer l'image d'avant.
+2. **Déployer** : le learner reprend le réseau de 90 actions et l'agrandit à 144 (poids copiés, biais −8, voir plus haut).
+   Vérifier avant le déploiement que la cible d'entropie reste calée sur 90 actions (`tr.n_actions()`, `crates/learner/src/main.rs`) :
+   0,12 × ln 90 ≈ 0,54 nat ; avec 144 elle serait 0,12 × ln 144 ≈ 0,60 nat.
+3. **Juger sur au moins 4 à 6 h** de prod (et non sur les premières minutes) :
+   - Elo de la politique par rapport à l'ancienne (`docs/self-play.md`) et taux de but au palier courant ;
+   - part des actions analogiques choisies dans les épisodes (à mesurer : pas encore de métrique dédiée). Elle doit rester
+     modeste, sinon la politique oscille entre niveaux ±0,5 au lieu de tenir un contrôle franc.
+4. **Retour arrière** si l'Elo ou le taux de but baisse nettement : arrêter le learner, restaurer la sauvegarde, redéployer
+   l'image précédente.
+5. **Release** : tag `v0.5.0` (crates `game` et `rst-core` en 0.5.0), posé par Elohyrr après le merge de la PR.

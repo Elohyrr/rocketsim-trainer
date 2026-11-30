@@ -251,6 +251,54 @@ mod tests {
         std::fs::read(path).unwrap()
     }
 
+    /// Politique de 4 entrées et `n` sorties (poids nuls : seules les dimensions comptent ici).
+    fn policy_with_outputs(path: &Path, n: usize) -> Vec<u8> {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "policy.0.weight".into(),
+            Tensor {
+                shape: vec![4, n],
+                data: vec![0.0; 4 * n],
+            },
+        );
+        m.insert(
+            "policy.0.bias".into(),
+            Tensor {
+                shape: vec![n],
+                data: vec![0.0; n],
+            },
+        );
+        write_safetensors(path, &m).unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    /// 78 (avant le frein à main), 90 (avant les analogiques) et 144 (courant) sorties sont acceptées ; un autre
+    /// nombre est refusé.
+    #[test]
+    fn pull_accepts_78_90_and_144_actions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.safetensors");
+        let base = "http://x:9090";
+        let dir = tmp.path().join("bot");
+        let fake = |w: Vec<u8>| {
+            Fake(HashMap::from([
+                (
+                    format!("{base}/policy.json"),
+                    Ok(br#"{"stage":4,"bytes":1,"updated_unix":1794000540}"#.to_vec()),
+                ),
+                (format!("{base}/policy.safetensors"), Ok(w)),
+            ]))
+        };
+        for n in [78, 90, 144] {
+            let w = policy_with_outputs(&src, n);
+            let r = pull(&fake(w), base, &dir, &[4], &[78, 90, 144]);
+            assert!(r.is_ok(), "{n} actions : {:?}", r.err());
+        }
+        let w = policy_with_outputs(&src, 120);
+        let e = pull(&fake(w), base, &dir, &[4], &[78, 90, 144]).unwrap_err();
+        assert!(e.contains("incompatible"), "{e}");
+    }
+
     #[test]
     fn url_precedence_and_trailing_slash() {
         assert_eq!(resolve_url(None, None), DEFAULT_URL);
@@ -293,7 +341,7 @@ mod tests {
         assert_eq!(PolicyMeta::load(&dir).unwrap().stage, 4);
 
         // Dimensions incompatibles : refus, ancienne politique intacte.
-        let e = pull(&ok(), base, &dir, &[43], &[78]).unwrap_err();
+        let e = pull(&ok(), base, &dir, &[43], &[78, 90, 144]).unwrap_err();
         assert!(e.contains("incompatible"), "{e}");
         assert_eq!(std::fs::read(dir.join(WEIGHTS)).unwrap(), w);
 

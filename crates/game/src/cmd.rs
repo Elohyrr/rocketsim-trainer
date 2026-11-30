@@ -46,9 +46,14 @@ fn fail(msg: &str) -> i32 {
 
 fn bot_cmd(action: &BotAction) -> i32 {
     let dir = game::bot::policy_dir();
-    // Formats lisibles : le courant, et celui d'avant l'observation v3 / le frein à main (43 / 78).
+    // Formats lisibles : le courant (89 / 144), celui d'avant les niveaux analogiques (89 / 90), et celui d'avant
+    // l'observation v3 / le frein à main (43 / 78). Le dernier de chaque liste est le format courant.
     let obs = [rl_env::OBS_DIM_V2, rl_env::OBS_DIM];
-    let acts = [rl_env::N_ACTIONS_V1, rl_env::ActionTable::rlgym().len()];
+    let acts = [
+        rl_env::N_ACTIONS_V1,
+        rl_env::N_ACTIONS_V2,
+        rl_env::ActionTable::rlgym().len(),
+    ];
     match action {
         BotAction::Pull { url, file } => {
             let r = match file {

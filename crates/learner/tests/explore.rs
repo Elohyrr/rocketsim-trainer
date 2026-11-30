@@ -29,13 +29,17 @@ fn iteration_reports_and_adapts_the_entropy_coefficient() {
     assert!((s.lr - explore::LR0).abs() < 1e-12);
     assert!((1..=4).contains(&s.epochs_run));
     assert_eq!(tr.explore.steps, s.steps);
-    // Politique initiale ≈ uniforme (H ≈ ln 78 ≈ 4,36 > cible) : le coefficient baisse.
+    // Politique initiale ≈ uniforme (H ≈ ln 144 ≈ 4,97 > cible) : le coefficient baisse.
     assert!(
-        s.entropy > tr.explore.target(tr.n_actions()),
+        s.entropy > tr.explore.target(tr.entropy_actions()),
         "entropie initiale {}",
         s.entropy
     );
     assert!(tr.explore.ent_coef < before);
+    // Cible d'entropie inchangée par les actions analogiques : celle de la table de 90 actions.
+    assert_eq!(tr.n_actions(), rl_env::ActionTable::rlgym().len());
+    assert_eq!(tr.entropy_actions(), rl_env::N_ACTIONS_V2);
+    assert!((tr.explore.target(tr.entropy_actions()) - tr.explore.target(90)).abs() < 1e-12);
 }
 
 #[test]

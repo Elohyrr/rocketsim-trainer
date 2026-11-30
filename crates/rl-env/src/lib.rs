@@ -41,6 +41,11 @@ pub const N_PADS: usize = 34;
 pub const OBS_DIM: usize = OBS_DIM_V2 + N_PADS + 1 + 8 + 3;
 /// Nombre d'actions de la table avant le frein à main au sol (checkpoints d'avant la v3).
 pub const N_ACTIONS_V1: usize = 78;
+/// Nombre d'actions de la table avec le frein à main, avant les niveaux analogiques ±0,5 (checkpoints d'avant la v4).
+pub const N_ACTIONS_V2: usize = 90;
+/// Écart de logit entre une action analogique ajoutée et l'action ±1 dont elle est copiée au chargement d'un réseau
+/// plus ancien (voir [`ActionTable::parent`]) : `e^-8 ≈ 3,4e-4`, la masse ajoutée reste sous 0,1 % des anciennes.
+pub const ANALOG_LOGIT_GAP: f32 = 8.0;
 /// Biais de sortie des actions ajoutées au chargement d'un réseau plus ancien : peu probables au départ.
 pub const NEW_ACTION_BIAS: f32 = -4.0;
 /// Récupération d'un boost : durée avant réapparition (s) d'une petite et d'une grosse.
@@ -180,7 +185,67 @@ impl ActionTable {
             c.handbrake = true;
             controls.push(c);
         }
+        // Niveaux analogiques ±0,5 (accélérateur, direction au sol ; roulis en l'air), en fin de table pour ne pas
+        // décaler les indices existants. Pas de ±0,5 sur tangage et lacet (table de 144 au lieu de 200+), pas de
+        // frein à main ni de saut avec un niveau analogique.
+        let lv = [-1.0f32, -0.5, 0.0, 0.5, 1.0];
+        for throttle in lv {
+            for steer in lv {
+                for boost in [false, true] {
+                    if boost && throttle != 1.0 {
+                        continue;
+                    }
+                    if throttle.abs() != 0.5 && steer.abs() != 0.5 {
+                        continue;
+                    }
+                    controls.push(Controls {
+                        throttle,
+                        steer,
+                        yaw: steer,
+                        boost,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        for roll in [-0.5f32, 0.5] {
+            for pitch in [-1.0f32, 0.0, 1.0] {
+                for yaw in [-1.0f32, 0.0, 1.0] {
+                    for boost in [false, true] {
+                        controls.push(Controls {
+                            throttle: if boost { 1.0 } else { 0.0 },
+                            steer: yaw,
+                            pitch,
+                            yaw,
+                            roll,
+                            boost,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
         Self { controls }
+    }
+
+    /// Action « voisine » d'une action analogique (indice ≥ [`N_ACTIONS_V2`]) : la même, avec chaque niveau ±0,5
+    /// remplacé par ±1. `None` pour les 90 premières actions. Sert à initialiser une politique plus ancienne
+    /// (poids de la voisine, biais −[`ANALOG_LOGIT_GAP`]).
+    pub fn parent(&self, i: usize) -> Option<usize> {
+        if i < N_ACTIONS_V2 || i >= self.controls.len() {
+            return None;
+        }
+        let r = |x: f32| if x.abs() == 0.5 { x * 2.0 } else { x };
+        let c = self.controls[i];
+        (0..N_ACTIONS_V2).find(|&j| {
+            let p = self.controls[j];
+            p.throttle == r(c.throttle)
+                && p.steer == r(c.steer)
+                && p.pitch == r(c.pitch)
+                && p.yaw == r(c.yaw)
+                && p.roll == r(c.roll)
+                && (p.jump, p.boost, p.handbrake) == (c.jump, c.boost, c.handbrake)
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -2009,10 +2074,36 @@ mod tests {
                 assert!((-1.0..=1.0).contains(&v));
             }
         }
-        // 12 actions au sol + 66 aériennes + 12 actions au sol avec frein à main
-        assert_eq!(t.len(), 90);
+        // 12 actions au sol + 66 aériennes + 12 au sol avec frein à main + 18 au sol et 36 aériennes analogiques
+        assert_eq!(t.len(), 144);
         assert!((0..N_ACTIONS_V1).all(|i| (12..78).contains(&i) || !t.get(i).handbrake));
-        assert!((78..90).all(|i| t.get(i).handbrake && !t.get(i).jump));
+        assert!((78..N_ACTIONS_V2).all(|i| t.get(i).handbrake && !t.get(i).jump));
+        assert!((N_ACTIONS_V2..144).all(|i| !t.get(i).handbrake && !t.get(i).jump));
+    }
+
+    /// Les 90 premières actions sont celles d'avant les niveaux analogiques (mêmes indices, tous niveaux entiers) ;
+    /// chaque action ajoutée a une voisine entière, et toutes sont distinctes.
+    #[test]
+    fn analog_actions_are_appended_with_an_integer_parent() {
+        let t = ActionTable::rlgym();
+        let whole = |c: Controls| {
+            [c.throttle, c.steer, c.pitch, c.yaw, c.roll]
+                .iter()
+                .all(|v| v.abs() == 1.0 || *v == 0.0)
+        };
+        assert!((0..N_ACTIONS_V2).all(|i| whole(t.get(i)) && t.parent(i).is_none()));
+        assert!((N_ACTIONS_V2..t.len()).all(|i| !whole(t.get(i))));
+        for i in N_ACTIONS_V2..t.len() {
+            let p = t
+                .parent(i)
+                .unwrap_or_else(|| panic!("action {i} sans voisine"));
+            assert!(p < N_ACTIONS_V2 && whole(t.get(p)));
+        }
+        for i in 0..t.len() {
+            let c = |k: usize| format!("{:?}", t.get(k));
+            assert!((0..i).all(|j| c(j) != c(i)), "action {i} en double");
+        }
+        assert!(t.parent(t.len()).is_none());
     }
 
     #[test]

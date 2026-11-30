@@ -12,8 +12,8 @@ use burn::tensor::activation::log_softmax;
 use burn::tensor::{Device, Tensor, TensorData};
 use policy_runtime::{Tensor as StTensor, write_safetensors};
 use rl_env::{
-    EnvConfig, KickoffResult, N_ACTIONS_V1, NEW_ACTION_BIAS, OBS_DIM_V1, OBS_DIM_V2, Opponent,
-    Outcome, Rng, VecEnv,
+    ANALOG_LOGIT_GAP, ActionTable, EnvConfig, KickoffResult, N_ACTIONS_V1, N_ACTIONS_V2,
+    NEW_ACTION_BIAS, OBS_DIM, OBS_DIM_V1, OBS_DIM_V2, Opponent, Outcome, Rng, VecEnv,
 };
 
 #[derive(Module, Debug)]
@@ -49,22 +49,24 @@ impl Mlp {
         }
     }
 
-    /// Agrandit la couche de sortie à `n_out` sorties ; les poids des sorties ajoutées sont nuls et leur biais
-    /// vaut `bias` (actions ajoutées peu probables au départ, les autres logits sont inchangés).
-    pub fn widen_output(self, n_out: usize, bias: f32) -> Self {
+    /// Agrandit la couche de sortie à `n_out` sorties ; les actions ajoutées sont initialisées par [`grow_output`],
+    /// comme dans [`Mlp::from_tensors`] (checkpoint complet et politique exportée donnent le même réseau), les
+    /// autres logits sont inchangés.
+    pub fn widen_output(self, n_out: usize) -> Self {
         let w = self.out.weight.val();
         let [hidden, cols] = w.dims();
         if cols >= n_out {
             return self;
         }
         let dev = w.device();
-        let weight = Tensor::cat(vec![w, Tensor::zeros([hidden, n_out - cols], &dev)], 1);
         let b = self.out.bias.as_ref().expect("biais").val();
-        let bias = Tensor::cat(vec![b, Tensor::full([n_out - cols], bias, &dev)], 0);
+        let (wd, bd) = grow_output(&to_vec(w), &to_vec(b), hidden, cols, n_out);
         Self {
             out: Linear {
-                weight: Param::from_tensor(weight.detach()),
-                bias: Some(Param::from_tensor(bias.detach())),
+                weight: Param::from_tensor(tensor2(wd, hidden, n_out, &dev).detach()),
+                bias: Some(Param::from_tensor(
+                    Tensor::<1>::from_data(TensorData::new(bd, [n_out]), &dev).detach(),
+                )),
             },
             ..self
         }
@@ -134,8 +136,8 @@ impl Mlp {
         device: &Device,
     ) -> Result<Mlp, String> {
         // `grow_in` : une couche d'entrée plus étroite (réseau d'avant une observation élargie) est complétée de
-        // poids nuls ; `grow_out` : une sortie plus étroite (table d'actions élargie) l'est de poids nuls et de
-        // biais `NEW_ACTION_BIAS` (politique seulement : une sortie unique de critique ne grandit pas).
+        // poids nuls ; `grow_out` : une sortie plus étroite (table d'actions élargie) l'est par [`grow_output`]
+        // (politique seulement : une sortie unique de critique ne grandit pas).
         let layer =
             |name: &str, l: &Linear, grow_in: bool, grow_out: bool| -> Result<Linear, String> {
                 let w = t
@@ -157,12 +159,10 @@ impl Mlp {
                         w.shape
                     ));
                 }
-                let mut wd = vec![0.0f32; r * c];
-                for i in 0..fr {
-                    wd[i * c..i * c + fc].copy_from_slice(&w.data[i * fc..(i + 1) * fc]);
-                }
-                let mut bd = vec![NEW_ACTION_BIAS; c];
-                bd[..fc].copy_from_slice(&b.data);
+                // Lignes ajoutées (entrées) nulles, puis colonnes ajoutées (actions).
+                let mut rows = vec![0.0f32; r * fc];
+                rows[..fr * fc].copy_from_slice(&w.data);
+                let (wd, bd) = grow_output(&rows, &b.data, r, fc, c);
                 Ok(Linear {
                     weight: Param::from_tensor(tensor2(wd, r, c, device).detach()),
                     bias: Some(Param::from_tensor(
@@ -433,6 +433,46 @@ pub struct Trainer {
 
 /// Itérations entre deux mises à jour de la copie gelée en self-play.
 pub const FROZEN_EVERY: usize = 50;
+
+/// Complète une couche de sortie de `from` à `to` colonnes (poids `[rows, from]` à plat ligne par ligne, biais
+/// `[from]`) pour une politique d'avant un élargissement de la table d'actions ([`ActionTable::rlgym`]) :
+/// - action analogique (indice ≥ [`N_ACTIONS_V2`]) : colonne de poids de sa voisine entière
+///   ([`ActionTable::parent`]) et biais de la voisine − [`ANALOG_LOGIT_GAP`]. Son logit vaut celui de la voisine − 8
+///   quelle que soit l'observation ; une voisine a au plus 3 actions analogiques, la masse ajoutée reste donc sous
+///   3·e⁻⁸ ≈ 0,1 % et les probabilités des anciennes actions baissent d'autant au plus (relatif). Des poids nuls
+///   avec un biais fixe ne le garantissent pas : si les logits de la politique sont très négatifs, le biais domine ;
+/// - autre action ajoutée (frein à main 78..90 d'un réseau de 78 sorties) : poids nuls, biais [`NEW_ACTION_BIAS`]
+///   (comportement d'avant les actions analogiques, inchangé).
+///
+/// La voisine précède toujours l'action (indice < 90, sans frein à main donc < 78) : elle est lue dans les colonnes
+/// déjà complétées, qu'elle vienne du fichier ou ait été ajoutée.
+fn grow_output(w: &[f32], b: &[f32], rows: usize, from: usize, to: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut wd = vec![0.0f32; rows * to];
+    for i in 0..rows {
+        wd[i * to..i * to + from].copy_from_slice(&w[i * from..(i + 1) * from]);
+    }
+    let mut bd = vec![NEW_ACTION_BIAS; to];
+    bd[..from].copy_from_slice(b);
+    if to > from {
+        let table = ActionTable::rlgym();
+        for j in from..to {
+            if let Some(p) = table.parent(j).filter(|&p| p < j) {
+                for i in 0..rows {
+                    wd[i * to + j] = wd[i * to + p];
+                }
+                bd[j] = bd[p] - ANALOG_LOGIT_GAP;
+            }
+        }
+    }
+    (wd, bd)
+}
+
+/// Mêmes dimensions de couches (un checkpoint d'une autre forme ne doit pas passer pour le format essayé).
+fn same_dims(a: &Mlp, b: &Mlp) -> bool {
+    a.l0.weight.dims() == b.l0.weight.dims()
+        && a.l1.weight.dims() == b.l1.weight.dims()
+        && a.out.weight.dims() == b.out.weight.dims()
+}
 
 fn tensor2(v: Vec<f32>, rows: usize, cols: usize, d: &Device) -> Tensor<2> {
     Tensor::from_data(TensorData::new(v, [rows, cols]), d)
@@ -865,7 +905,8 @@ impl Trainer {
         st.lr = lr;
         // `explore.steps` compte des pas de 1/15 s : à 30 Hz, 2 décisions valent un pas (même lr par seconde de jeu).
         let ref_steps = total as u64 * u64::from(self.tick_skip) / u64::from(rl_env::REF_TICK_SKIP);
-        self.explore.update(ref_steps, st.entropy, na);
+        self.explore
+            .update(ref_steps, st.entropy, self.entropy_actions());
         st.entropy_smoothed = self.explore.entropy_smoothed().unwrap_or(st.entropy);
         if st.episodes > 0 {
             st.reward_mean = ret_sum / st.episodes as f64;
@@ -891,6 +932,13 @@ impl Trainer {
         self.n_actions
     }
 
+    /// Nombre d'actions pour l'entropie visée (`explore.update`, `explore.target`) : plafonné à [`N_ACTIONS_V2`].
+    /// La cible `ENT_TARGET_FRAC × ln(n)` reste celle de la table de 90 actions quand les niveaux analogiques ±0,5
+    /// la portent à 144 (un seul changement d'apprentissage à la fois : la table d'actions, pas l'exploration).
+    pub fn entropy_actions(&self) -> usize {
+        self.n_actions.min(N_ACTIONS_V2)
+    }
+
     /// Change la config de l'env (palier de curriculum) : tous les envs sont remis à zéro immédiatement.
     pub fn set_env_config(&mut self, cfg: &EnvConfig) {
         self.tick_skip = cfg.tick_skip;
@@ -912,14 +960,14 @@ impl Trainer {
         let t = self.model.policy.to_tensors();
         write_safetensors(path, &t).map_err(|e| std::io::Error::other(e.to_string()))?;
         let meta = format!(
-            "{{\"obs_dim\":{},\"actions\":{},\"hidden\":{},\"activation\":\"tanh\",\"action_table\":\"rlgym-90\",\"tick_skip\":{}}}\n",
-            self.obs_dim, self.n_actions, self.cfg.hidden, self.tick_skip
+            "{{\"obs_dim\":{},\"actions\":{},\"hidden\":{},\"activation\":\"tanh\",\"action_table\":\"rlgym-{}\",\"tick_skip\":{}}}\n",
+            self.obs_dim, self.n_actions, self.cfg.hidden, self.n_actions, self.tick_skip
         );
         std::fs::write(path.with_extension("json"), meta)
     }
 
-    /// Checkpoint complet des poids (acteur + critique). L'état d'Adam n'est pas sauvegardé (reprise avec
-    /// moments remis à zéro : acceptable pour le spike).
+    /// Checkpoint complet des poids (acteur + critique). L'état d'Adam (acteur et critique) n'est ni sauvegardé ni
+    /// rechargé : reprise avec moments remis à zéro (rien à agrandir côté optimiseur quand la table grandit).
     pub fn save_checkpoint(&self, path: &Path) -> Result<(), String> {
         self.model
             .clone()
@@ -969,25 +1017,45 @@ impl Trainer {
         let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             current.try_load_file(path).map_err(|e| e.to_string())
         }));
-        if let Ok(Ok(m)) = loaded {
+        if let Ok(Ok(m)) = loaded
+            && same_dims(&m.policy, &self.model.policy)
+            && same_dims(&m.value, &self.model.value)
+        {
             self.model = m;
             return Ok(());
         }
-        // Formats historiques : (entrées, actions) d'avant la v3 (43 / 78) et d'avant l'adversaire (33 / 78).
-        for (n_in, n_out) in [(OBS_DIM_V2, N_ACTIONS_V1), (OBS_DIM_V1, N_ACTIONS_V1)] {
+        // Formats historiques (entrées, actions) : d'avant les actions analogiques (89 / 90), d'avant la v3 (43 / 78)
+        // et d'avant l'adversaire (33 / 78) ; (89 / 78) par précaution. Le réseau est agrandi aux dimensions
+        // courantes (entrées ajoutées nulles, actions ajoutées par `grow_output`) ; le critique garde sa sortie.
+        let formats = [
+            (OBS_DIM, N_ACTIONS_V2),
+            (OBS_DIM, N_ACTIONS_V1),
+            (OBS_DIM_V2, N_ACTIONS_V1),
+            (OBS_DIM_V1, N_ACTIONS_V1),
+        ];
+        for (n_in, n_out) in formats {
+            if (n_in, n_out) == (self.obs_dim, self.n_actions) {
+                continue;
+            }
             let legacy = ActorCritic {
                 policy: Mlp::new(n_in, self.cfg.hidden, n_out, &self.device),
                 value: Mlp::new(n_in, self.cfg.hidden, 1, &self.device),
             };
             let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                legacy.try_load_file(path).map_err(|e| e.to_string())
+                legacy
+                    .clone()
+                    .try_load_file(path)
+                    .map_err(|e| e.to_string())
             }));
-            if let Ok(Ok(m)) = loaded {
+            if let Ok(Ok(m)) = loaded
+                && same_dims(&m.policy, &legacy.policy)
+                && same_dims(&m.value, &legacy.value)
+            {
                 self.model = ActorCritic {
                     policy: m
                         .policy
                         .widen_input(self.obs_dim)
-                        .widen_output(self.n_actions, NEW_ACTION_BIAS),
+                        .widen_output(self.n_actions),
                     value: m.value.widen_input(self.obs_dim),
                 };
                 eprintln!(
@@ -1034,5 +1102,129 @@ mod bc_tests {
         // Restent les actions 2, 3, 4 (0 et 1 écrasées) ; l'observation suit l'action.
         assert!(a.iter().all(|&x| (2..5).contains(&x)));
         assert!(a.iter().enumerate().all(|(j, &x)| o[j * 2] == x as f32));
+    }
+}
+
+/// Politique de 90 sorties (prod d'avant les actions analogiques) relue en 144 : probabilités des anciennes actions
+/// conservées, nouvelles actions improbables quelle que soit l'observation.
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    const HIDDEN: usize = 64;
+
+    fn softmax(l: &[f32]) -> Vec<f64> {
+        let m = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+        let e: Vec<f64> = l.iter().map(|&x| f64::from(x - m).exp()).collect();
+        let z: f64 = e.iter().sum();
+        e.iter().map(|x| x / z).collect()
+    }
+
+    fn logits(net: &Mlp, obs: &[f32], dev: &Device) -> Vec<f32> {
+        to_vec(net.forward(tensor2(obs.to_vec(), 1, obs.len(), dev)))
+    }
+
+    /// Réseau de `n_out` sorties aléatoire (graine fixe) ; `bias` remplace le biais de sortie s'il est donné.
+    fn old_net(n_out: usize, seed: u64, bias: Option<f32>, dev: &Device) -> Mlp {
+        dev.seed(seed);
+        let m = Mlp::new(OBS_DIM, HIDDEN, n_out, dev);
+        let mut t = m.to_tensors();
+        if let Some(b) = bias {
+            // Biais très négatif, un peu varié d'une action à l'autre.
+            let v = &mut t.get_mut("policy.2.bias").unwrap().data;
+            for (i, x) in v.iter_mut().enumerate() {
+                *x = b + (i % 7) as f32 * 0.3;
+            }
+        }
+        m.from_tensors(&t, dev).unwrap()
+    }
+
+    /// Sur 256 observations aléatoires : erreur relative < 1 % sur la probabilité de chaque ancienne action
+    /// (`|p_new − p_old| / p_old`, sans renormalisation), masse des nouvelles actions < 1 % (et sous la borne
+    /// 3·e⁻⁸ de `grow_output`). Retourne la plus grande erreur relative vue.
+    fn assert_preserved(old: &Mlp, new: &Mlp, n_old: usize, dev: &Device) -> f64 {
+        let mut rng = Rng::new(17);
+        let mut worst = 0.0f64;
+        for _ in 0..256 {
+            let obs: Vec<f32> = (0..OBS_DIM).map(|_| rng.range(-2.0, 2.0)).collect();
+            let po = softmax(&logits(old, &obs, dev));
+            let pn = softmax(&logits(new, &obs, dev));
+            assert_eq!((po.len(), pn.len()), (n_old, ActionTable::rlgym().len()));
+            for i in 0..n_old {
+                let rel = (pn[i] - po[i]).abs() / po[i];
+                assert!(rel < 0.01, "action {i} : {} → {} ({rel})", po[i], pn[i]);
+                worst = worst.max(rel);
+            }
+            let added: f64 = pn[n_old..].iter().sum();
+            assert!(added < 0.01, "masse ajoutée {added}");
+            assert!(
+                added < 3.0 * (-f64::from(ANALOG_LOGIT_GAP)).exp() * 1.01,
+                "{added}"
+            );
+        }
+        worst
+    }
+
+    #[test]
+    fn a_90_action_policy_keeps_its_probabilities_in_144() {
+        let dev = Device::flex();
+        let tpl = Mlp::new(OBS_DIM, HIDDEN, ActionTable::rlgym().len(), &dev);
+        let old = old_net(N_ACTIONS_V2, 42, None, &dev);
+        let new = tpl.from_tensors(&old.to_tensors(), &dev).unwrap();
+        let worst = assert_preserved(&old, &new, N_ACTIONS_V2, &dev);
+        assert!(worst < 2e-3, "{worst}");
+    }
+
+    /// Logits très négatifs (biais de sortie ≈ −10) : « poids nuls, biais −4 » donnerait l'essentiel de la masse
+    /// aux actions ajoutées ; la copie de la voisine (biais − 8) non.
+    #[test]
+    fn very_negative_logits_stay_preserved() {
+        let dev = Device::flex();
+        let tpl = Mlp::new(OBS_DIM, HIDDEN, ActionTable::rlgym().len(), &dev);
+        let old = old_net(N_ACTIONS_V2, 43, Some(-10.0), &dev);
+        let new = tpl.from_tensors(&old.to_tensors(), &dev).unwrap();
+        assert_preserved(&old, &new, N_ACTIONS_V2, &dev);
+        // Contre-exemple : l'ancienne initialisation (poids nuls, biais −4) sur la même observation.
+        let obs = vec![0.0f32; OBS_DIM];
+        let mut l = logits(&old, &obs, &dev);
+        l.resize(ActionTable::rlgym().len(), NEW_ACTION_BIAS);
+        let naive: f64 = softmax(&l)[N_ACTIONS_V2..].iter().sum();
+        assert!(naive > 0.5, "{naive}");
+    }
+
+    /// `widen_output` (checkpoint complet) et `from_tensors` (safetensors) donnent exactement le même réseau,
+    /// pour un réseau de 90 comme de 78 sorties ; 78..90 gardent poids nuls et biais `NEW_ACTION_BIAS`.
+    #[test]
+    fn checkpoint_and_safetensors_paths_agree() {
+        let dev = Device::flex();
+        let n = ActionTable::rlgym().len();
+        let table = ActionTable::rlgym();
+        let tpl = Mlp::new(OBS_DIM, HIDDEN, n, &dev);
+        for n_old in [N_ACTIONS_V1, N_ACTIONS_V2] {
+            let old = old_net(n_old, 44, None, &dev);
+            let a = tpl
+                .from_tensors(&old.to_tensors(), &dev)
+                .unwrap()
+                .to_tensors();
+            let b = old.clone().widen_output(n).to_tensors();
+            assert_eq!(a, b, "{n_old} sorties");
+            let (w, bias) = (&a["policy.2.weight"].data, &a["policy.2.bias"].data);
+            assert_eq!(a["policy.2.weight"].shape, vec![HIDDEN, n]);
+            for j in n_old..n {
+                let col = |k: usize| (0..HIDDEN).map(|i| w[i * n + k]).collect::<Vec<f32>>();
+                match table.parent(j) {
+                    Some(p) => {
+                        assert!(p < N_ACTIONS_V1, "voisine {p} de {j}");
+                        assert_eq!(col(j), col(p));
+                        assert_eq!(bias[j], bias[p] - ANALOG_LOGIT_GAP);
+                    }
+                    None => {
+                        assert!((N_ACTIONS_V1..N_ACTIONS_V2).contains(&j));
+                        assert!(col(j).iter().all(|&x| x == 0.0));
+                        assert_eq!(bias[j], NEW_ACTION_BIAS);
+                    }
+                }
+            }
+        }
     }
 }

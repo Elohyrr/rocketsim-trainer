@@ -27,7 +27,12 @@ fn exported_policy_matches_burn_and_checkpoint_resumes() {
     let st = dir.join("policy.safetensors");
     tr.export(&st).unwrap();
     let pol = Policy::load(&st).unwrap();
-    assert_eq!((pol.obs_dim(), pol.action_count()), (rl_env::OBS_DIM, 90));
+    let n = rl_env::ActionTable::rlgym().len();
+    assert_eq!((pol.obs_dim(), pol.action_count()), (rl_env::OBS_DIM, n));
+    assert_eq!(n, 144);
+    let meta = std::fs::read_to_string(dir.join("policy.json")).unwrap();
+    assert!(meta.contains("\"action_table\":\"rlgym-144\""), "{meta}");
+    assert!(meta.contains("\"actions\":144"), "{meta}");
     let obs: Vec<f32> = (0..rl_env::OBS_DIM)
         .map(|i| (i as f32 * 0.37).sin())
         .collect();

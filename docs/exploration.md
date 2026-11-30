@@ -6,7 +6,7 @@ Code : `crates/learner/src/explore.rs` (régulateur, garde-fou) et `crates/learn
 
 | Réglage | Valeur |
 | --- | --- |
-| Entropie visée | `0,12 × ln(nb d'actions) × scale` ≈ 0,52 nat pour 78 actions ; gauge `trainer_entropy_target` |
+| Entropie visée | `0,12 × ln(nb d'actions) × scale`, calée sur **90 actions** (`N_ACTIONS_V2`, avant les niveaux analogiques) : 0,12 × ln 90 ≈ 0,54 nat ; les 54 actions analogiques de la table de 144 ne la recalent pas (voir `docs/observation.md`, plan de déploiement) ; gauge `trainer_entropy_target` |
 | `ent_coef` | `× exp(g × (cible − H))` par itération, g = 0,03 à la hausse, 0,1 à la baisse, borné à `[1e-4, 0,02 × scale]` ; gauge `trainer_entropy_coef` |
 | Garde-fou | taux de but sur 100 itérations < ½ de la référence du palier (moyenne exp. ≈ 1000 it., ≥ 0,2, établie après 300 it.) → `scale` et `ent_coef` ÷ 2 (`scale` ≥ 0,25), au plus toutes les 300 it. ; `scale` × 2 après 5000 it. sans alerte ; gauges `trainer_entropy_guard_scale`, `trainer_entropy_guard_backoffs_total` |
 | Plafond de KL | les époques PPO s'arrêtent quand la KL moyenne d'une époque dépasse 0,02 |

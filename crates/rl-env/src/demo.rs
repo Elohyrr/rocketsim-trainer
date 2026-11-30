@@ -3,9 +3,10 @@
 //! de `mechanics` : une séquence où la mécanique n'est pas reconnue est jetée.
 //!
 //! Les scripts tournent au rythme de décision de l'agent (`tick_skip` 8, 15 Hz) et ne choisissent que des actions de la
-//! table de 90 : ce qui est vérifié est exactement ce que le clonage apprend (observation, indice d'action).
+//! table restreinte aux `N_ACTIONS_V2` (90) premières, sans les niveaux analogiques de la table de 144 : ce qui est
+//! vérifié est exactement ce que le clonage apprend (observation, indice d'action).
 use crate::drill::speed_toward_goal;
-use crate::{ActionTable, Env, EnvConfig, OBS_DIM, Opponent, Rng};
+use crate::{ActionTable, Env, EnvConfig, N_ACTIONS_V2, OBS_DIM, Opponent, Rng};
 use mechanics::Mechanic;
 use scenarios::Drill;
 use sim_core::{Controls, SimError};
@@ -72,10 +73,13 @@ const MAX_STEPS: usize = 120;
 /// qui part de travers.
 const FLIP_SHOT_MIN_TOWARD: f32 = 600.0;
 
-/// Action de la table la plus proche des contrôles voulus.
+/// Action de la table la plus proche des contrôles voulus, parmi les `N_ACTIONS_V2` premières seulement.
+///
+/// Les niveaux analogiques (±0,5, indices ≥ `N_ACTIONS_V2`) sont exclus : les démonstrations et le clonage ne doivent
+/// pas apprendre à les choisir (une démonstration n'a que des actions entières, comme l'expert qui la joue).
 pub fn nearest_action(table: &ActionTable, want: &Controls) -> usize {
     let mut best = (f32::MAX, 0);
-    for i in 0..table.len() {
+    for i in 0..N_ACTIONS_V2.min(table.len()) {
         let c = table.get(i);
         let b = |x: bool| if x { 1.0f32 } else { 0.0 };
         let cost = (c.throttle - want.throttle).powi(2)
@@ -658,11 +662,16 @@ mod tests {
     #[test]
     fn action_proche_retrouve_les_actions_de_la_table() {
         let t = ActionTable::rlgym();
-        for i in 0..t.len() {
+        for i in 0..N_ACTIONS_V2 {
             let c = t.get(i);
-            // Une action de la table est son propre plus proche voisin (les doublons de contrôles sont permis).
+            // Une action entière de la table est son propre plus proche voisin (les doublons de contrôles sont permis).
             let j = nearest_action(&t, &c);
             assert_eq!(format!("{:?}", t.get(j)), format!("{c:?}"), "{i}");
+        }
+        // Une action analogique voulue ne fait jamais choisir une action analogique : on rend une action < 90.
+        for i in N_ACTIONS_V2..t.len() {
+            let j = nearest_action(&t, &t.get(i));
+            assert!(j < N_ACTIONS_V2, "action analogique {i} : choisie {j}");
         }
     }
 
