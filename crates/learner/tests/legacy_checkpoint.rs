@@ -4,7 +4,9 @@
 use burn::module::Module;
 use burn::tensor::{Device, Tensor, TensorData};
 use learner::ppo::{ActorCritic, Mlp, PpoConfig, Trainer};
-use rl_env::{EnvConfig, OBS_DIM, OBS_DIM_V1, OBS_DIM_V2};
+use rl_env::{
+    ANALOG_LOGIT_GAP, ActionTable, EnvConfig, N_ACTIONS_V2, OBS_DIM, OBS_DIM_V1, OBS_DIM_V2,
+};
 
 #[test]
 fn old_format_checkpoint_loads_with_zero_new_weights() {
@@ -46,12 +48,19 @@ fn old_format_checkpoint_loads_with_zero_new_weights() {
         *v = 0.7;
     }
     assert_eq!(tr.policy_logits(&with_opp), got);
-    // Les actions ajoutées (frein à main au sol) démarrent à logit −4 : jamais gloutonnes.
+    // Les actions ajoutées frein à main au sol démarrent à logit −4 : jamais gloutonnes ; les actions analogiques
+    // à 8 sous leur voisine entière.
     assert!(
-        got[78..]
+        got[78..N_ACTIONS_V2]
             .iter()
             .all(|l| (*l - rl_env::NEW_ACTION_BIAS).abs() < 1e-6)
     );
+    let table = ActionTable::rlgym();
+    assert_eq!(got.len(), table.len());
+    for j in N_ACTIONS_V2..table.len() {
+        let p = table.parent(j).unwrap();
+        assert!((got[j] - (got[p] - ANALOG_LOGIT_GAP)).abs() < 1e-5);
+    }
     // Et l'entraînement continue (les nouveaux poids deviennent apprenables).
     tr.iteration();
     std::fs::remove_dir_all(&dir).ok();
@@ -143,5 +152,84 @@ fn v2_checkpoint_keeps_greedy_actions_and_values() {
     }
     assert!(same >= 990, "{same}/1000 actions identiques");
     tr.iteration();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn softmax(l: &[f32]) -> Vec<f64> {
+    let m = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+    let e: Vec<f64> = l.iter().map(|&x| f64::from(x - m).exp()).collect();
+    let z: f64 = e.iter().sum();
+    e.iter().map(|x| x / z).collect()
+}
+
+/// Checkpoint complet de prod d'avant les actions analogiques (observation de 89 entrées, 90 actions) : repris en
+/// 144 actions. Sur 256 états aléatoires, la probabilité de chaque ancienne action bouge de moins de 1 % en relatif
+/// (|p_new − p_old| / p_old, sans renormalisation) et les 54 actions ajoutées pèsent moins de 1 % ; idem avec des
+/// logits très négatifs (biais de sortie ≈ −10), où « poids nuls, biais −4 » ne tiendrait pas.
+#[test]
+fn v3_checkpoint_with_90_actions_keeps_its_probabilities() {
+    let cfg = PpoConfig {
+        n_envs: 2,
+        threads: 1,
+        horizon: 16,
+        hidden: 64,
+        minibatch: 16,
+        epochs: 1,
+        ..Default::default()
+    };
+    let dir = std::env::temp_dir().join(format!("learner-v3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let device = Device::flex().autodiff();
+    for (k, bias) in [None, Some(-10.0f32)].into_iter().enumerate() {
+        device.seed(21 + k as u64);
+        let mut policy = Mlp::new(OBS_DIM, cfg.hidden, N_ACTIONS_V2, &device);
+        if let Some(b) = bias {
+            let mut t = policy.to_tensors();
+            for (i, x) in t
+                .get_mut("policy.2.bias")
+                .unwrap()
+                .data
+                .iter_mut()
+                .enumerate()
+            {
+                *x = b + (i % 7) as f32 * 0.3;
+            }
+            policy = policy.from_tensors(&t, &device).unwrap();
+        }
+        let old = ActorCritic {
+            policy,
+            value: Mlp::new(OBS_DIM, cfg.hidden, 1, &device),
+        };
+        let ck = dir.join(format!("checkpoint-{k}"));
+        old.clone().save_file(&ck).unwrap();
+        let mut tr = Trainer::new(cfg.clone(), EnvConfig::for_stage(5))
+            .expect("meshes (ROCKETSIM_MESHES_DIR)");
+        assert_eq!(tr.n_actions(), ActionTable::rlgym().len());
+        tr.load_checkpoint(&ck).unwrap();
+
+        let mut rng = rl_env::Rng::new(3);
+        let mut worst = 0.0f64;
+        for _ in 0..256 {
+            let obs: Vec<f32> = (0..OBS_DIM).map(|_| rng.range(-2.0, 2.0)).collect();
+            let x = Tensor::<2>::from_data(TensorData::new(obs.clone(), [1, OBS_DIM]), &device);
+            let lo: Vec<f32> = old.policy.forward(x).into_data().try_to_vec().unwrap();
+            let (po, pn) = (softmax(&lo), softmax(&tr.policy_logits(&obs)));
+            assert_eq!(pn.len(), ActionTable::rlgym().len());
+            for i in 0..N_ACTIONS_V2 {
+                let rel = (pn[i] - po[i]).abs() / po[i];
+                assert!(
+                    rel < 0.01,
+                    "biais {bias:?}, action {i} : {} → {}",
+                    po[i],
+                    pn[i]
+                );
+                worst = worst.max(rel);
+            }
+            let added: f64 = pn[N_ACTIONS_V2..].iter().sum();
+            assert!(added < 0.01, "biais {bias:?} : masse ajoutée {added}");
+        }
+        eprintln!("biais {bias:?} : erreur relative max {worst:.2e}");
+        tr.iteration();
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

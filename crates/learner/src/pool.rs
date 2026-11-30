@@ -205,6 +205,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Un instantané d'avant les actions analogiques (90 sorties) se recharge dans un pool à 144 sorties : 90
+    /// premiers logits identiques, actions ajoutées sous leur voisine (voir `ppo::grow_output`).
+    #[test]
+    fn a_90_action_snapshot_reloads_with_144_actions() {
+        let dir = std::env::temp_dir().join(format!("pool-test-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dev = Device::flex();
+        let n = rl_env::ActionTable::rlgym().len();
+        let old = Mlp::new(6, 8, rl_env::N_ACTIONS_V2, &dev);
+        Pool::new(Some(dir.clone())).push(old.clone()).unwrap();
+        let tpl = Mlp::new(6, 8, n, &dev);
+        let q = Pool::load(&dir, &tpl, &dev);
+        assert_eq!(q.len(), 1);
+        let x = burn::tensor::Tensor::<2>::from_data(
+            burn::tensor::TensorData::new(vec![0.3f32, -0.2, 0.9, 0.0, -1.0, 0.5], [1, 6]),
+            &dev,
+        );
+        let lv = |m: &Mlp| -> Vec<f32> { m.forward(x.clone()).into_data().try_to_vec().unwrap() };
+        let (lo, ln) = (lv(&old), lv(q.get(0).unwrap()));
+        assert_eq!(ln.len(), n);
+        for (a, b) in lo.iter().zip(&ln) {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+        }
+        let table = rl_env::ActionTable::rlgym();
+        for j in rl_env::N_ACTIONS_V2..n {
+            let p = table.parent(j).unwrap();
+            assert!((ln[j] - (ln[p] - rl_env::ANALOG_LOGIT_GAP)).abs() < 1e-5);
+        }
+        // Même résultat par `read_net` (références d'Elo, best-stage-N).
+        let path = dir.join("000001.safetensors");
+        let r = Pool::read_net(&path, &tpl, &dev).unwrap();
+        assert_eq!(r.to_tensors(), q.get(0).unwrap().to_tensors());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn sampling_favors_opponents_that_beat_the_agent() {
         let mut p = Pool::new(None);

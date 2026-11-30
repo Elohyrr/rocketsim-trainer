@@ -905,7 +905,7 @@ fn main() {
             m.value_loss = s.value_loss;
             m.entropy = s.entropy;
             m.kl = s.kl;
-            m.entropy_target = tr.explore.target(tr.n_actions());
+            m.entropy_target = tr.explore.target(tr.entropy_actions());
             m.entropy_scale = tr.explore.scale;
             m.entropy_backoffs = backoffs;
             m.ent_coef = s.ent_coef;

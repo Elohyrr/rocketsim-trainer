@@ -62,6 +62,44 @@ fn rejects_incompatible_policy() {
     assert!(e.contains("incompatible"), "{e}");
 }
 
+/// Politique à `n` sorties (poids nuls, observation courante) : seul le nombre de sorties compte pour `Brain::load`.
+fn write_policy_with_outputs(dir: &std::path::Path, n: usize) -> std::path::PathBuf {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "policy.0.weight".to_string(),
+        Tensor {
+            shape: vec![OBS_DIM, n],
+            data: vec![0.0; OBS_DIM * n],
+        },
+    );
+    m.insert(
+        "policy.0.bias".to_string(),
+        Tensor {
+            shape: vec![n],
+            data: vec![0.0; n],
+        },
+    );
+    let f = dir.join("policy.safetensors");
+    write_safetensors(&f, &m).unwrap();
+    f
+}
+
+/// Le client joue les politiques à 78 (avant le frein à main), 90 (avant les analogiques) et 144 actions (courant),
+/// et refuse les autres.
+#[test]
+fn accepts_78_90_and_144_actions() {
+    for n in [78, 90, 144] {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = write_policy_with_outputs(tmp.path(), n);
+        if let Err(e) = Brain::load(&f) {
+            panic!("{n} actions : {e}");
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let f = write_policy_with_outputs(tmp.path(), 120);
+    assert!(Brain::load(&f).is_err());
+}
+
 #[test]
 fn watch_mode_bot_drives_blue_car_alone() {
     init();

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use policy_runtime::Policy;
-use rl_env::{ActionTable, EnvConfig, N_ACTIONS_V1, OBS_DIM, OBS_DIM_V2, build_obs};
+use rl_env::{ActionTable, EnvConfig, N_ACTIONS_V1, N_ACTIONS_V2, OBS_DIM, OBS_DIM_V2, build_obs};
 use rst_core::bot::{META, PolicyMeta, WEIGHTS};
 use sim_core::{Controls, Snapshot};
 
@@ -39,10 +39,12 @@ impl Brain {
     pub fn load(weights: &Path) -> Result<Self, String> {
         let policy = Policy::load(weights).map_err(|e| format!("{} : {e}", weights.display()))?;
         let table = ActionTable::rlgym();
-        // Politique d'avant la v3 acceptée : 43 entrées (l'observation est tronquée) et 78 actions (les 12
-        // actions de frein à main, en fin de table, ne sont jamais choisies).
+        // Formats acceptés : 144 actions (courant, avec niveaux analogiques ±0,5), 90 (avant les analogiques) et 78
+        // (avant le frein à main). Une politique de 78 ou 90 sorties ne choisit qu'un indice < 78 ou < 90 (`act` est
+        // un argmax sur ses sorties) : ses actions sont celles de la table, sans rien à adapter. Entrées : 89 (courant)
+        // ou 43 (avant la v3, observation tronquée).
         let obs_ok = [OBS_DIM_V2, OBS_DIM].contains(&policy.obs_dim());
-        let acts_ok = [N_ACTIONS_V1, table.len()].contains(&policy.action_count());
+        let acts_ok = [N_ACTIONS_V1, N_ACTIONS_V2, table.len()].contains(&policy.action_count());
         if !obs_ok || !acts_ok {
             return Err(format!(
                 "politique incompatible : {} entrées / {} actions, le client attend {OBS_DIM} / {}",
