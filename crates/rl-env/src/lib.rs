@@ -542,8 +542,10 @@ pub const KICKOFF_PROB: f32 = 0.4;
 /// Poids de la récompense de ramassage de boost aux paliers 5 et 6 : une grosse prise à vide vaut 0,2 (un
 /// toucher vaut 1 au palier 5), une petite prise à vide ≈ 0,07, une petite prise à 33 de boost ≈ 0,02.
 pub const BOOST_REWARD: f32 = 0.4;
-/// Pénalité par 1/15 s passée à vide balle loin : 0,003 ≈ 0,045 par seconde (à tout `tick_skip`), un gros pad à vide en rapporte 0,4.
-pub const EMPTY_BOOST_PENALTY: f32 = 0.003;
+/// Pénalité par 1/15 s passée à vide balle loin : 0,02 = 0,3 par seconde (à tout `tick_skip`), un gros pad à vide en rapporte 0,4.
+/// Elle doit rivaliser avec la prime d'approche (jusqu'à 0,75/s, signée : un détour vers un pad la rend négative) ;
+/// à 0,003 (0,045/s) elle était 17 fois en dessous et le boost restait vide ~78 % du temps (`docs/rewards.md`).
+pub const EMPTY_BOOST_PENALTY: f32 = 0.02;
 /// Sous ce boost (0–100) la pénalité de vide est partielle (rampe linéaire jusqu'à 0).
 pub const EMPTY_BOOST_RAMP: f32 = 10.0;
 /// Distance voiture/balle (uu) au-delà de laquelle être à vide ne se justifie par aucune urgence.
@@ -3296,12 +3298,12 @@ mod tests {
             let (r15, r30) = (somme(8, seed), somme(4, seed));
             if r15 < -0.05 {
                 vu += 1;
-                // 2 s × 15 décisions/s × 0,003 = 0,09 ; identique à 30 Hz (0,0015 × 60 décisions).
+                // 2 s × 15 décisions/s × EMPTY_BOOST_PENALTY (0,02) = 0,6 ; identique à 30 Hz (0,01 × 60 décisions).
                 assert!(
                     (r30 / r15 - 1.0).abs() < 0.1,
                     "seed {seed} : {r15} vs {r30}"
                 );
-                assert!((r15 + 0.09).abs() < 0.02, "{r15}");
+                assert!((r15 + 30.0 * EMPTY_BOOST_PENALTY).abs() < 0.1, "{r15}");
             }
         }
         assert!(vu >= 1, "aucun tirage balle loin");

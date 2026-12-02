@@ -67,7 +67,7 @@ et que le vide ne coûte rien. Trois leviers, tous limités au match (paliers 5/
 | Levier | Formule | Défaut | Flag / env |
 |---|---|---|---|
 | prime de ramassage | `c × (√b_t − √b_t−1)` sur les gains, `b` dans 0–1 | `c = 0,4` (était 0,2) | `--boost-reward C` / `BOOST_REWARD` |
-| pénalité de vide | par décision : `−p × (1 − boost/10)` si boost < 10 **et** balle à plus de 2500 uu **et** hors coup d'envoi | `p = 0,003` (≈ 0,045/s) | `--empty-boost-penalty P` / `EMPTY_BOOST_PENALTY` (0 = coupée) |
+| pénalité de vide | par décision : `−p × (1 − boost/10)` si boost < 10 **et** balle à plus de 2500 uu **et** hors coup d'envoi | `p = 0,02` (= 0,3/s ; 0,003 avant) | `--empty-boost-penalty P` / `EMPTY_BOOST_PENALTY` (0 = coupée) |
 | drill `boost_run` | voir `docs/drills.md` | poids 1,5 | `--drill-weights boost_run=…` |
 
 Pourquoi ces valeurs :
@@ -77,7 +77,7 @@ Pourquoi ces valeurs :
   5 : le plein à vide reste sous un toucher, donc on ne farme pas les pads au lieu de jouer.
 - **Pénalité seulement balle loin** : quand la balle est à moins de 2500 uu, jouer à vide peut être juste (défense,
   contre, 50/50) : aucune pénalité. Loin, rien ne presse : aller au pad est gratuit. Rampe linéaire entre 10 et 0 de
-  boost (pas de falaise à 0,5). Sur 10 s balle loin et à vide : −0,45 ≈ un gros pad. Elle ne punit donc pas le
+  boost (pas de falaise à 0,5). Sur 10 s balle loin et à vide : −3 ≈ 7 gros pads (−0,45 avant le correctif ci-dessous). Elle ne punit donc pas le
   boost dépensé (c'est lui qui sert à jouer), seulement de ne pas le reprendre quand on le pourrait.
 - **Pas accro** : la prime ne paie que les gains (concave) et la pénalité est bornée par épisode ; rien ne rapporte plus
   de 0,4 par plein, et la dépense reste libre. Un cycle « vider puis re-prendre » rapporte au plus 0,4 par ~7–10 s de
@@ -91,3 +91,14 @@ Pourquoi ces valeurs :
   jamais boost) et on ajoute le coût du vide, absent des deux.
 
 Métriques (existantes) : `trainer_boost_mean`, `trainer_boost_empty_fraction`, `trainer_boost_pickups_total{size}`.
+
+### Correctif « boost vide » (p : 0,003 → 0,02)
+
+Constat de prod (palier 6, self-play, Elo lissé ~1510-1590) : `trainer_boost_empty_fraction` 0,78, boost moyen 8-9,
+~1 ramassage pour 113 décisions (6,2 M pour 698 M de pas), `aerial_touch` en match = 0 : sans boost, pas d'aérien.
+Cause : la prime d'approche `0,05 × v_vers_balle / 2300` (jusqu'à +0,75/s) est signée ; boost plein gaz ≈ +0,45/s, et
+un détour vers un pad coûte ≈ −0,9 pour 2 s, contre 0,4 (gros pad) + 0,045/s évités avec p = 0,003 (17× trop faible).
+Réglage unique : `EMPTY_BOOST_PENALTY` 0,02 (0,3/s balle loin et à vide). Réglable sans rebuild :
+`EMPTY_BOOST_PENALTY=<p>` (0 à 0,05). Retour arrière : `EMPTY_BOOST_PENALTY=0.003`.
+À suivre ≥ 6 h (Elo **lissé**, le brut varie de ±60) : `trainer_boost_empty_fraction` (cible < 0,6), `trainer_boost_mean`,
+`rate(trainer_boost_pickups_total{size="big"}[1h])`, `trainer_mechanic_total{mechanic="aerial_touch",context="match"}`.

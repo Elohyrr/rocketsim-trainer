@@ -49,7 +49,7 @@ changement de valeur à 15 Hz.
 | coup d'envoi : durée max, après toucher (90 / 30) | tel quel | ×2 | `KICKOFF_MAX_STEPS`, `KICKOFF_AFTER_TOUCH` |
 | délai du fonceur (0–4 décisions) | tel quel | 0–9 | reset de coup d'envoi |
 | `approach_weight`, `ball_goal_reward` | par décision | × 0,5 | récompense dense |
-| pénalité de boost vide (0,003) | 0,045/s | 0,0015 par décision (0,045/s) | `boost_step` |
+| pénalité de boost vide (0,02) | 0,3/s | 0,01 par décision (0,3/s) | `boost_step` |
 | touchers, but, boost ramassé, vitesse de frappe | événements / télescopiques | inchangé | — |
 | γ | 0,99 | 0,99^½ ≈ 0,99499 | `PpoConfig::for_tick_skip` |
 | λ (GAE) | 0,95 | 0,95^½ ≈ 0,9747 | idem |
