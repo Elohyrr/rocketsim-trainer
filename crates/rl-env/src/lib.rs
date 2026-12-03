@@ -324,6 +324,10 @@ pub struct EnvConfig {
     /// Pénalité par 1/15 s passée presque à vide (boost < [`EMPTY_BOOST_RAMP`], pleine à 0) quand la balle est à
     /// plus de [`EMPTY_FAR_DIST`] de la voiture (pas d'urgence) et hors coup d'envoi. 0 = désactivée. Hors drills.
     pub empty_boost_penalty: f32,
+    /// Quand le boost est presque vide (< [`EMPTY_BOOST_RAMP`]), la balle loin ([`EMPTY_FAR_DIST`]) et hors coup
+    /// d'envoi (mêmes conditions que la pénalité de vide), la prime d'approche est bornée à ≥ 0 : s'éloigner de
+    /// la balle pour aller chercher une pastille n'est plus puni. Hors de ces conditions : inchangé. Hors drills.
+    pub approach_clamp_empty: bool,
     /// Poids `w` de la récompense dense « balle vers le but adverse » : `w × clamp(v_balle · u / BALL_SPEED_MAX, −1, 1)`
     /// par 1/15 s, `u` = direction balle → centre du but adverse (+Y). Signée : négative quand la balle file
     /// vers notre but (somme nulle en self-play, voir `docs/rewards.md`). 0 = désactivée. Hors drills.
@@ -405,6 +409,7 @@ impl Default for EnvConfig {
             random_start_boost: false,
             boost_reward: 0.0,
             empty_boost_penalty: 0.0,
+            approach_clamp_empty: false,
             goal_reward: 0.0,
             own_goal_penalty: 0.0,
             ball_goal_reward: 0.0,
@@ -545,7 +550,7 @@ pub const BOOST_REWARD: f32 = 0.4;
 /// Pénalité par 1/15 s passée à vide balle loin : 0,02 = 0,3 par seconde (à tout `tick_skip`), un gros pad à vide en rapporte 0,4.
 /// Elle doit rivaliser avec la prime d'approche (jusqu'à 0,75/s, signée : un détour vers un pad la rend négative) ;
 /// à 0,003 (0,045/s) elle était 17 fois en dessous et le boost restait vide ~78 % du temps (`docs/rewards.md`).
-pub const EMPTY_BOOST_PENALTY: f32 = 0.02;
+pub const EMPTY_BOOST_PENALTY: f32 = 0.003;
 /// Sous ce boost (0–100) la pénalité de vide est partielle (rampe linéaire jusqu'à 0).
 pub const EMPTY_BOOST_RAMP: f32 = 10.0;
 /// Distance voiture/balle (uu) au-delà de laquelle être à vide ne se justifie par aucune urgence.
@@ -1303,6 +1308,16 @@ impl Env {
         let toward =
             (car.vel[0] * dir[0] + car.vel[1] * dir[1] + car.vel[2] * dir[2]) / CAR_VEL_SCALE;
 
+        let toward = if !in_drill
+            && self.cfg.approach_clamp_empty
+            && self.kickoff.is_none()
+            && car.boost < EMPTY_BOOST_RAMP
+            && (snap.ball.pos[0] - car.pos[0]).hypot(snap.ball.pos[1] - car.pos[1]) > EMPTY_FAR_DIST
+        {
+            toward.max(0.0)
+        } else {
+            toward
+        };
         let mut reward = self.cfg.approach_weight * self.cfg.step_scale() * toward.clamp(-1.0, 1.0);
         if touched {
             reward += self.cfg.touch_reward;
@@ -3271,6 +3286,56 @@ mod tests {
     }
 
     #[test]
+    fn approach_clamp_empty_only_when_empty_and_far() {
+        assert!(setup());
+        let drive = |clamp: bool, boost: f32, ball_x: f32, ball_y: f32| {
+            let cfg = EnvConfig {
+                end_on_touch: false,
+                touch_reward: 0.0,
+                approach_weight: 0.05,
+                boost_reward: 0.0,
+                empty_boost_penalty: 0.0,
+                approach_clamp_empty: clamp,
+                ..EnvConfig::default()
+            };
+            let mut e = Env::new(cfg, 6).unwrap();
+            e.reset();
+            let gas = (0..e.actions.len())
+                .find(|&i| {
+                    let c = e.actions.get(i);
+                    c.throttle == 1.0
+                        && c.steer == 0.0
+                        && !c.boost
+                        && !c.jump
+                        && c.pitch == 0.0
+                        && c.roll == 0.0
+                })
+                .unwrap();
+            e.sim
+                .place_car(e.car, [0.0, -3000.0, 17.0], 0.0, boost)
+                .unwrap();
+            e.sim.reset_ball([ball_x, ball_y, 93.0], [0.0; 3]);
+            e.observe_synced();
+            (0..15).map(|_| e.step(gas).reward).sum::<f32>()
+        };
+        // Selon le cap de la voiture, l'une des deux balles est derrière elle.
+        let away = |clamp, boost| {
+            drive(clamp, boost, 4000.0, -3000.0).min(drive(clamp, boost, -4000.0, -3000.0))
+        };
+        // À vide, balle loin, on s'éloigne : négatif sans le drapeau, nul avec.
+        assert!(away(false, 0.0) < -0.01, "{}", away(false, 0.0));
+        assert!(away(true, 0.0).abs() < 1e-6, "{}", away(true, 0.0));
+        // Avec du boost : identique avec ou sans le drapeau.
+        for (bx, by) in [(4000.0, -3000.0), (-4000.0, -3000.0)] {
+            assert_eq!(drive(false, 50.0, bx, by), drive(true, 50.0, bx, by));
+        }
+        // À vide, balle proche (< 2500 uu) : identique (s'éloigner reste puni).
+        for (bx, by) in [(1500.0, -3000.0), (-1500.0, -3000.0)] {
+            assert_eq!(drive(false, 0.0, bx, by), drive(true, 0.0, bx, by));
+        }
+    }
+
+    #[test]
     fn penalite_de_boost_vide_par_seconde_de_jeu() {
         assert!(setup());
         let somme = |ts: u32, seed: u64| {
@@ -3298,7 +3363,7 @@ mod tests {
             let (r15, r30) = (somme(8, seed), somme(4, seed));
             if r15 < -0.05 {
                 vu += 1;
-                // 2 s × 15 décisions/s × EMPTY_BOOST_PENALTY (0,02) = 0,6 ; identique à 30 Hz (0,01 × 60 décisions).
+                // 2 s × 15 décisions/s × EMPTY_BOOST_PENALTY (0,003) = 0,09 ; identique à 30 Hz (0,01 × 60 décisions).
                 assert!(
                     (r30 / r15 - 1.0).abs() < 0.1,
                     "seed {seed} : {r15} vs {r30}"
