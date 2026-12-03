@@ -547,9 +547,9 @@ pub const KICKOFF_PROB: f32 = 0.4;
 /// Poids de la récompense de ramassage de boost aux paliers 5 et 6 : une grosse prise à vide vaut 0,2 (un
 /// toucher vaut 1 au palier 5), une petite prise à vide ≈ 0,07, une petite prise à 33 de boost ≈ 0,02.
 pub const BOOST_REWARD: f32 = 0.4;
-/// Pénalité par 1/15 s passée à vide balle loin : 0,02 = 0,3 par seconde (à tout `tick_skip`), un gros pad à vide en rapporte 0,4.
-/// Elle doit rivaliser avec la prime d'approche (jusqu'à 0,75/s, signée : un détour vers un pad la rend négative) ;
-/// à 0,003 (0,045/s) elle était 17 fois en dessous et le boost restait vide ~78 % du temps (`docs/rewards.md`).
+/// Pénalité par 1/15 s passée à vide balle loin : 0,003 = 0,045 par seconde (à tout `tick_skip`), un gros pad à vide en rapporte 0,4.
+/// Valeur de prod : 0,02 (0,3/s) a été essayé 24 h les 2-3/12 et a empiré le boost vide (0,73 → 0,81) ; le détour vers un pad
+/// est puni par la prime d'approche signée, d'où `approach_clamp_empty` (`docs/rewards.md`).
 pub const EMPTY_BOOST_PENALTY: f32 = 0.003;
 /// Sous ce boost (0–100) la pénalité de vide est partielle (rampe linéaire jusqu'à 0).
 pub const EMPTY_BOOST_RAMP: f32 = 10.0;
