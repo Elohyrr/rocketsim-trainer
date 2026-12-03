@@ -316,6 +316,10 @@ fn main() {
         .or_else(|| std::env::var("EMPTY_BOOST_PENALTY").ok())
         .and_then(|s| s.parse().ok())
         .map(|c: f32| c.clamp(0.0, 0.05));
+    // `--approach-clamp-empty` (ou APPROACH_CLAMP_EMPTY=1) : à vide et balle loin, prime d'approche bornée à ≥ 0
+    // (défaut : désactivé). Voir docs/rewards.md.
+    let approach_clamp_empty = std::env::args().any(|a| a == "--approach-clamp-empty")
+        || std::env::var("APPROACH_CLAMP_EMPTY").is_ok_and(|v| v == "1");
     // `--drill-curriculum` (ou DRILL_CURRICULUM=1) : niveau de difficulté automatique par drill dur
     // (`scenarios::CURRICULUM`), persisté dans `<out>/drill_levels.json`. Voir docs/drills.md.
     let drill_curriculum = std::env::args().any(|a| a == "--drill-curriculum")
@@ -438,6 +442,7 @@ fn main() {
             empty_boost_penalty: empty_boost_penalty.map_or(c.empty_boost_penalty, |p| {
                 if c.empty_boost_penalty > 0.0 { p } else { 0.0 }
             }),
+            approach_clamp_empty: approach_clamp_empty && c.empty_boost_penalty > 0.0,
             random_start_boost: c.random_start_boost && !fixed_boost,
             kickoff_prob: if c.kickoff_prob > 0.0 {
                 kp.unwrap_or(c.kickoff_prob)

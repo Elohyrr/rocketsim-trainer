@@ -384,7 +384,7 @@ Image qui contient cette PR, mêmes réglages de prod qu'avant (`--drill-prob 0.
 DRILL_CURRICULUM=1      # ou --drill-curriculum : niveaux 0..1 automatiques, persistés dans /data/run/drill_levels.json
 # optionnels (défauts = valeurs conseillées) :
 BOOST_REWARD=0.4        # prime de ramassage (0,2 avant)
-EMPTY_BOOST_PENALTY=0.02    # pénalité de vide balle loin (0 = coupée ; 0,003 avant le correctif boost-vide)
+EMPTY_BOOST_PENALTY=0.003   # pénalité de vide balle loin (0 = coupée ; 0,02 essayé le 2-3/12 : échec)
 DRILL_WEIGHTS=boost_run=1.5 # défaut, à monter si le boost reste vide
 ```
 
