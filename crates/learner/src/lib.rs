@@ -9,6 +9,7 @@ pub mod elo;
 pub mod eval;
 pub mod explore;
 pub mod jellyfin;
+pub mod measure;
 pub mod metrics;
 pub mod pause;
 pub mod pool;

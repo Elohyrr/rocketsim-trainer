@@ -1,6 +1,8 @@
 //! Entraînement PPO H24 : curriculum, checkpoints périodiques, reprise, `/metrics`, pause Jellyfin.
 //!
 //! learner --eval-kickoff N --policy policy.safetensors [--idle] : évalue les coups d'envoi (voir `eval.rs`).
+//! learner --measure --policy policy.safetensors [--episodes N] [--seed S] [--vs B.safetensors] [--json f] : diagnostic
+//! du boost et duel (voir `measure.rs`, `docs/diagnostic-boost.md`).
 //! learner [--minutes M] [--envs N] [--threads T] [--out DIR] [--metrics ADDR] [--resume]
 //!         [--checkpoint-minutes N] [--stage S] [--init-actor policy.safetensors [--critic-warmup N]]
 //!         [--elo-minutes N] [--pool-every N] [--drill-prob P] [--tick-skip 4|8]
@@ -173,6 +175,28 @@ fn main() {
         let idle = std::env::args().any(|a| a == "--idle");
         let ts = tick_skip_arg();
         if let Err(e) = learner::eval::run(Path::new(&policy), n.parse().unwrap_or(40), idle, ts) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
+    if std::env::args().any(|a| a == "--measure") {
+        let policy = arg("--policy").unwrap_or_else(|| "runs/latest/policy.safetensors".into());
+        let vs = arg("--vs");
+        let num = |f: &str, d: u64| arg(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let stage = arg("--stage").and_then(|s| s.parse().ok()).unwrap_or(6);
+        let json = arg("--json");
+        let r = learner::measure::run(
+            Path::new(&policy),
+            vs.as_deref().map(Path::new),
+            num("--episodes", 400),
+            num("--seed", 1),
+            stage,
+            tick_skip_arg(),
+            std::env::args().any(|a| a == "--greedy"),
+            json.as_deref().map(Path::new),
+        );
+        if let Err(e) = r {
             eprintln!("{e}");
             std::process::exit(2);
         }

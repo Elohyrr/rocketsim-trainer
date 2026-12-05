@@ -681,6 +681,19 @@ impl BoostReport {
     }
 }
 
+/// Décomposition de la récompense de la dernière décision (outil de mesure `learner --measure`, sans effet sur
+/// l'entraînement). `other` = reste (but, contre son camp, coup d'envoi, bonus de drill).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RewardParts {
+    pub approach: f32,
+    pub touch: f32,
+    pub pickup: f32,
+    pub empty_penalty: f32,
+    pub ball_goal: f32,
+    pub hit_speed: f32,
+    pub other: f32,
+}
+
 /// Un environnement : une voiture bleue, une balle, un seul agent (et un adversaire orange selon le palier).
 pub struct Env {
     sim: Sim,
@@ -714,6 +727,7 @@ pub struct Env {
     prev_boost: f32,
     prev_pads: Vec<bool>,
     boost_report: BoostReport,
+    parts: RewardParts,
 }
 
 impl Env {
@@ -747,6 +761,7 @@ impl Env {
             prev_boost: 0.0,
             prev_pads: Vec::new(),
             boost_report: BoostReport::default(),
+            parts: RewardParts::default(),
         };
         e.reset();
         Ok(e)
@@ -799,6 +814,36 @@ impl Env {
 
     /// Compteurs de drill depuis le dernier appel (remis à zéro).
     /// Reprend (et remet à zéro) les statistiques de boost.
+    /// Snapshot complet de la simulation (outil de mesure).
+    pub fn snapshot(&mut self) -> sim_core::Snapshot {
+        self.sim.snapshot()
+    }
+
+    /// Indice de la voiture de l'agent dans un snapshot de cet env.
+    pub fn agent_index(&self, s: &sim_core::Snapshot) -> usize {
+        car_index(s, self.car)
+    }
+
+    /// Indice de la voiture adverse dans un snapshot (None sans adversaire).
+    pub fn opponent_index(&self, s: &sim_core::Snapshot) -> Option<usize> {
+        self.opp.map(|o| car_index(s, o))
+    }
+
+    /// Vrai pendant la phase de coup d'envoi de l'épisode en cours.
+    pub fn in_kickoff(&self) -> bool {
+        self.kickoff.is_some()
+    }
+
+    /// Vrai si l'épisode en cours est un drill.
+    pub fn in_drill(&self) -> bool {
+        self.drill.is_some()
+    }
+
+    /// Décomposition de la récompense de la dernière décision.
+    pub fn reward_parts(&self) -> RewardParts {
+        self.parts
+    }
+
     pub fn take_boost_report(&mut self) -> BoostReport {
         std::mem::take(&mut self.boost_report)
     }
@@ -1319,19 +1364,28 @@ impl Env {
             toward
         };
         let mut reward = self.cfg.approach_weight * self.cfg.step_scale() * toward.clamp(-1.0, 1.0);
+        self.parts = RewardParts {
+            approach: reward,
+            ..RewardParts::default()
+        };
         if touched {
             reward += self.cfg.touch_reward;
+            self.parts.touch = self.cfg.touch_reward;
         }
         if !in_drill {
             reward += self.boost_step(&snap, car_index(&snap, self.car));
             let (pos, vel) = (snap.ball.pos, snap.ball.vel);
             let v_goal = speed_to_goal(pos, vel);
-            reward += self.cfg.ball_goal_reward
+            let bg = self.cfg.ball_goal_reward
                 * self.cfg.step_scale()
                 * (v_goal / BALL_SPEED_MAX).clamp(-1.0, 1.0);
+            reward += bg;
+            self.parts.ball_goal = bg;
             if touched {
                 let gain = v_goal - speed_to_goal(pos, ball_before.vel);
-                reward += self.cfg.hit_speed_reward * (gain / BALL_SPEED_MAX).clamp(-1.0, 1.0);
+                let hs = self.cfg.hit_speed_reward * (gain / BALL_SPEED_MAX).clamp(-1.0, 1.0);
+                reward += hs;
+                self.parts.hit_speed = hs;
                 let rep = &mut self.boost_report;
                 rep.hits += 1;
                 rep.hit_speed_sum += f64::from(v_goal);
@@ -1426,6 +1480,9 @@ impl Env {
             reward += extra;
             drill_done = done;
         }
+        let p = self.parts;
+        self.parts.other = reward
+            - (p.approach + p.touch + p.pickup + p.empty_penalty + p.ball_goal + p.hit_speed);
         let touch_end = touched && self.cfg.end_on_touch && self.kickoff.is_none();
         let mut kickoff_done = None;
         let opp_touch = if self.kickoff.is_some() {
@@ -1535,6 +1592,7 @@ impl Env {
         rep.boost_sum += f64::from(now);
         rep.empty_steps += u64::from(now < 0.5);
         let mut r = 0.0;
+        let mut pen = 0.0;
         if now > prev + 0.01 {
             r = self.cfg.boost_reward * ((now / 100.0).sqrt() - (prev / 100.0).sqrt());
             let taken = snap
@@ -1558,11 +1616,14 @@ impl Env {
             let far = (snap.ball.pos[0] - car.pos[0]).hypot(snap.ball.pos[1] - car.pos[1])
                 > EMPTY_FAR_DIST;
             if far {
-                r -= self.cfg.empty_boost_penalty
+                pen = self.cfg.empty_boost_penalty
                     * self.cfg.step_scale()
                     * (1.0 - now / EMPTY_BOOST_RAMP);
             }
         }
+        self.parts.pickup = r;
+        self.parts.empty_penalty = -pen;
+        r -= pen;
         self.prev_boost = now;
         self.prev_pads.clear();
         self.prev_pads.extend(snap.pads.iter().map(|p| p.active));
