@@ -505,6 +505,23 @@ fn main() {
             Err(e) => eprintln!("pas de reprise ({e}) : départ à neuf"),
         }
     }
+    // Chirurgie des logits « jumeau sans boost » (BOOST_TWIN_GAP = écart de logit, absent = rien) : une fois par
+    // état, marqueur `boost-twin-v1` dans `--out` (voir `docs/diagnostic-boost.md`).
+    if loaded
+        && let Some(gap) = std::env::var("BOOST_TWIN_GAP")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|g| g.is_finite() && *g >= 0.0)
+        && !out.join("boost-twin-v1").exists()
+    {
+        match tr.boost_twin_surgery(gap) {
+            Ok((a, b)) => {
+                eprintln!("masse des actions sans boost : {a:.2e} → {b:.2e}");
+                std::fs::write(out.join("boost-twin-v1"), format!("{gap}\n")).ok();
+            }
+            Err(e) => eprintln!("chirurgie jumeaux : {e}"),
+        }
+    }
     // Outil d'essai local : repartir de l'acteur d'une politique servie (critique neuf, échauffé d'abord).
     let mut warmup: usize = 0;
     if let Some(f) = arg("--init-actor") {

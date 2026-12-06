@@ -117,3 +117,9 @@ Effet attendu : un détour de 2 s vers une pastille ne coûte plus ≈ −0,9 ma
 À suivre ≥ 24 h (Elo **lissé**, le brut varie de ±60, des creux de quelques heures sont normaux) :
 `trainer_boost_empty_fraction` (cible < 0,6), pastilles grosses `rate(trainer_boost_pickups_total{size="big"}[1h])`,
 `trainer_mechanic_total{mechanic="aerial_touch",context="match"}`. Retour arrière : `APPROACH_CLAMP_EMPTY=0`.
+
+### Diagnostic chiffré des échecs (boost vide)
+
+Mesure de la politique de prod : le bouton boost est à 1 sur 100 % des décisions (actions sans boost ≈ 1e-9, 6 actions
+sur 144 utilisées), donc aucune récompense de boost ne peut être apprise ; les conditions des deux essais couvrent 19 % des
+décisions (pas rares). Détail, outil `learner --measure` et correctif testé (`BOOST_TWIN_GAP`) : `docs/diagnostic-boost.md`.

@@ -3188,6 +3188,28 @@ mod tests {
     }
 
     #[test]
+    fn reward_parts_add_up_to_the_reward() {
+        assert!(setup());
+        let mut e = Env::new(boost_cfg(), 9).unwrap();
+        e.reset();
+        for i in 0..200 {
+            let r = e.step(i % e.actions.len());
+            let p = e.reward_parts();
+            let sum = p.approach
+                + p.touch
+                + p.pickup
+                + p.empty_penalty
+                + p.ball_goal
+                + p.hit_speed
+                + p.other;
+            assert!((sum - r.reward).abs() < 1e-4, "{sum} {}", r.reward);
+            if r.terminated || r.truncated {
+                e.reset();
+            }
+        }
+    }
+
+    #[test]
     fn pickup_pays_on_gains_only_and_counts_the_pad_size() {
         assert!(setup());
         let mut e = Env::new(boost_cfg(), 6).unwrap();

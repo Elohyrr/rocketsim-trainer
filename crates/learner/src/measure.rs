@@ -316,7 +316,11 @@ fn run_diagnostic(
                     st.closer_to_ball += u64::from(bd3 <= dist3(s0.cars[o].pos, ball));
                 }
                 let speed = car0.vel.iter().map(|v| v * v).sum::<f32>().sqrt();
-                let dirb = [ball[0] - car0.pos[0], ball[1] - car0.pos[1], ball[2] - car0.pos[2]];
+                let dirb = [
+                    ball[0] - car0.pos[0],
+                    ball[1] - car0.pos[1],
+                    ball[2] - car0.pos[2],
+                ];
                 let n = dirb.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0);
                 let cos = (car0.vel[0] * dirb[0] + car0.vel[1] * dirb[1] + car0.vel[2] * dirb[2])
                     / (n * speed.max(1.0));
@@ -340,7 +344,13 @@ fn run_diagnostic(
                     } else {
                         st.eff_not_toward += dt;
                     }
-                    let k = if bd_xy < 1000.0 { 0 } else if bd_xy < FAR { 1 } else { 2 };
+                    let k = if bd_xy < 1000.0 {
+                        0
+                    } else if bd_xy < FAR {
+                        1
+                    } else {
+                        2
+                    };
                     st.eff_dist[k] += dt;
                 }
                 // pastille active la plus proche
@@ -370,7 +380,11 @@ fn run_diagnostic(
                     st.cond += 1;
                     st.cond_empty05 += u64::from(c1.boost < 0.5);
                     let dirn = {
-                        let d = [ball1[0] - c1.pos[0], ball1[1] - c1.pos[1], ball1[2] - c1.pos[2]];
+                        let d = [
+                            ball1[0] - c1.pos[0],
+                            ball1[1] - c1.pos[1],
+                            ball1[2] - c1.pos[2],
+                        ];
                         let n = d.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0);
                         [d[0] / n, d[1] / n, d[2] / n]
                     };
@@ -390,7 +404,13 @@ fn run_diagnostic(
                 // politique
                 let ent: f64 = -probs
                     .iter()
-                    .map(|&p| if p > 0.0 { f64::from(p) * f64::from(p).ln() } else { 0.0 })
+                    .map(|&p| {
+                        if p > 0.0 {
+                            f64::from(p) * f64::from(p).ln()
+                        } else {
+                            0.0
+                        }
+                    })
                     .sum::<f64>();
                 let pb: f64 = probs
                     .iter()
@@ -614,6 +634,7 @@ pub fn duel(
 }
 
 /// Point d'entrée de `learner --measure`.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     policy: &Path,
     vs: Option<&Path>,
