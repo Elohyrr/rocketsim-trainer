@@ -1004,6 +1004,73 @@ impl Trainer {
         self.plain.clone()
     }
 
+    /// Chirurgie « jumeau sans boost » (`BOOST_TWIN_GAP`, une fois par état : marqueur dans `--out`). Les actions
+    /// avec boost ont une probabilité de 1 − 1e-9 : leurs jumeaux sans boost ne sont jamais tirés, donc jamais
+    /// appris (gradient nul). Pour chaque action de sol « gaz 1, sans boost » `t`, la colonne de sortie reprend
+    /// celle du parent le plus probable (action avec boost, sans saut ni frein à main, gaz 1, même direction) et
+    /// son biais vaut celui du parent − `gap`. Renvoie (masse sans boost avant, après) sur les observations
+    /// courantes des envs. À appeler avant la première collecte (le ratio PPO reste cohérent).
+    pub fn boost_twin_surgery(&mut self, gap: f32) -> Result<(f64, f64), String> {
+        let table = ActionTable::rlgym();
+        let na = self.n_actions;
+        let od = self.obs_dim;
+        let rows = self.obs.len() / od.max(1);
+        let mass = |tr: &Trainer| -> (f64, Vec<f64>) {
+            let (mut off, mut mean) = (0.0f64, vec![0.0f64; na]);
+            for r in 0..rows {
+                let l = tr.policy_logits(&tr.obs[r * od..(r + 1) * od]);
+                let m = l.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let e: Vec<f64> = l.iter().map(|x| f64::from((x - m).exp())).collect();
+                let z: f64 = e.iter().sum();
+                for (i, x) in e.iter().enumerate() {
+                    mean[i] += x / z / rows as f64;
+                    if !table.get(i).boost {
+                        off += x / z / rows as f64;
+                    }
+                }
+            }
+            (off, mean)
+        };
+        let (before, mean) = mass(self);
+        let mut t = self.model.policy.to_tensors();
+        let hidden = t["policy.2.weight"].shape[0];
+        let mut done = 0;
+        for tw in 0..na.min(table.len()) {
+            let c = table.get(tw);
+            if c.boost
+                || c.jump
+                || c.handbrake
+                || c.pitch != 0.0
+                || c.roll != 0.0
+                || c.throttle != 1.0
+            {
+                continue;
+            }
+            let parent = (0..na.min(table.len()))
+                .filter(|&i| {
+                    let p = table.get(i);
+                    p.boost && !p.jump && !p.handbrake && p.throttle == 1.0 && p.steer == c.steer
+                })
+                .max_by(|&a, &b| mean[a].total_cmp(&mean[b]));
+            let Some(par) = parent else { continue };
+            let w = t.get_mut("policy.2.weight").ok_or("policy.2.weight")?;
+            for r in 0..hidden {
+                w.data[r * na + tw] = w.data[r * na + par];
+            }
+            let b = t.get_mut("policy.2.bias").ok_or("policy.2.bias")?;
+            b.data[tw] = b.data[par] - gap;
+            done += 1;
+        }
+        let policy = self.model.policy.from_tensors(&t, &self.device)?;
+        self.model = ActorCritic {
+            policy,
+            value: self.model.value.clone(),
+        };
+        let (after, _) = mass(self);
+        eprintln!("chirurgie jumeaux sans boost : {done} actions, écart {gap}");
+        Ok((before, after))
+    }
+
     pub fn reset_opponent_inputs(&mut self) {
         let m = self.model.clone();
         self.model = ActorCritic {

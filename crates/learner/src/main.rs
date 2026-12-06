@@ -1,6 +1,8 @@
 //! Entraînement PPO H24 : curriculum, checkpoints périodiques, reprise, `/metrics`, pause Jellyfin.
 //!
 //! learner --eval-kickoff N --policy policy.safetensors [--idle] : évalue les coups d'envoi (voir `eval.rs`).
+//! learner --measure --policy policy.safetensors [--episodes N] [--seed S] [--vs B.safetensors] [--json f] : diagnostic
+//! du boost et duel (voir `measure.rs`, `docs/diagnostic-boost.md`).
 //! learner [--minutes M] [--envs N] [--threads T] [--out DIR] [--metrics ADDR] [--resume]
 //!         [--checkpoint-minutes N] [--stage S] [--init-actor policy.safetensors [--critic-warmup N]]
 //!         [--elo-minutes N] [--pool-every N] [--drill-prob P] [--tick-skip 4|8]
@@ -173,6 +175,28 @@ fn main() {
         let idle = std::env::args().any(|a| a == "--idle");
         let ts = tick_skip_arg();
         if let Err(e) = learner::eval::run(Path::new(&policy), n.parse().unwrap_or(40), idle, ts) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
+    if std::env::args().any(|a| a == "--measure") {
+        let policy = arg("--policy").unwrap_or_else(|| "runs/latest/policy.safetensors".into());
+        let vs = arg("--vs");
+        let num = |f: &str, d: u64| arg(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let stage = arg("--stage").and_then(|s| s.parse().ok()).unwrap_or(6);
+        let json = arg("--json");
+        let r = learner::measure::run(
+            Path::new(&policy),
+            vs.as_deref().map(Path::new),
+            num("--episodes", 400),
+            num("--seed", 1),
+            stage,
+            tick_skip_arg(),
+            std::env::args().any(|a| a == "--greedy"),
+            json.as_deref().map(Path::new),
+        );
+        if let Err(e) = r {
             eprintln!("{e}");
             std::process::exit(2);
         }
@@ -479,6 +503,23 @@ fn main() {
                 }
             }
             Err(e) => eprintln!("pas de reprise ({e}) : départ à neuf"),
+        }
+    }
+    // Chirurgie des logits « jumeau sans boost » (BOOST_TWIN_GAP = écart de logit, absent = rien) : une fois par
+    // état, marqueur `boost-twin-v1` dans `--out` (voir `docs/diagnostic-boost.md`).
+    if loaded
+        && let Some(gap) = std::env::var("BOOST_TWIN_GAP")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|g| g.is_finite() && *g >= 0.0)
+        && !out.join("boost-twin-v1").exists()
+    {
+        match tr.boost_twin_surgery(gap) {
+            Ok((a, b)) => {
+                eprintln!("masse des actions sans boost : {a:.2e} → {b:.2e}");
+                std::fs::write(out.join("boost-twin-v1"), format!("{gap}\n")).ok();
+            }
+            Err(e) => eprintln!("chirurgie jumeaux : {e}"),
         }
     }
     // Outil d'essai local : repartir de l'acteur d'une politique servie (critique neuf, échauffé d'abord).
