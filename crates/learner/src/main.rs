@@ -1,6 +1,8 @@
 //! Entraînement PPO H24 : curriculum, checkpoints périodiques, reprise, `/metrics`, pause Jellyfin.
 //!
 //! learner --eval-kickoff N --policy policy.safetensors [--idle] : évalue les coups d'envoi (voir `eval.rs`).
+//! learner --vs-humain --policy p.safetensors [--episodes N] [--greedy] [--max-steps N] [--boost-prob p] [--noise p] [--defend] [--bot idle|charger] [--json f] :
+//! duel contre l'adversaire scripté « humain simple » (voir `humain.rs`).
 //! learner --measure --policy policy.safetensors [--episodes N] [--seed S] [--vs B.safetensors] [--json f] : diagnostic
 //! du boost et duel (voir `measure.rs`, `docs/diagnostic-boost.md`).
 //! learner [--minutes M] [--envs N] [--threads T] [--out DIR] [--metrics ADDR] [--resume]
@@ -175,6 +177,35 @@ fn main() {
         let idle = std::env::args().any(|a| a == "--idle");
         let ts = tick_skip_arg();
         if let Err(e) = learner::eval::run(Path::new(&policy), n.parse().unwrap_or(40), idle, ts) {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+        return;
+    }
+    if std::env::args().any(|a| a == "--vs-humain") {
+        let policy = arg("--policy").unwrap_or_else(|| "runs/latest/policy.safetensors".into());
+        let num = |f: &str, d: u64| arg(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let fl = |f: &str, d: f32| arg(f).and_then(|s| s.parse().ok()).unwrap_or(d);
+        let human = learner::humain::HumanCfg {
+            boost_prob: fl("--boost-prob", 0.25),
+            noise: fl("--noise", 0.08),
+            defend: std::env::args().any(|a| a == "--defend"),
+            ..Default::default()
+        };
+        let json = arg("--json");
+        let r = learner::humain::run(
+            Path::new(&policy),
+            num("--episodes", 400),
+            num("--seed", 1),
+            arg("--stage").and_then(|s| s.parse().ok()).unwrap_or(6),
+            tick_skip_arg(),
+            std::env::args().any(|a| a == "--greedy"),
+            num("--max-steps", 400) as u32,
+            human,
+            arg("--bot").as_deref().unwrap_or("policy"),
+            json.as_deref().map(Path::new),
+        );
+        if let Err(e) = r {
             eprintln!("{e}");
             std::process::exit(2);
         }
