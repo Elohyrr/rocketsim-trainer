@@ -161,7 +161,7 @@ fn sample(p: &[f32], rng: &mut Rng) -> usize {
     p.len() - 1
 }
 
-fn pick(pol: &Policy, obs: &[f32], greedy: bool, rng: &mut Rng) -> (usize, Vec<f32>) {
+pub(crate) fn pick(pol: &Policy, obs: &[f32], greedy: bool, rng: &mut Rng) -> (usize, Vec<f32>) {
     let l = pol.logits(&obs[..pol.obs_dim().min(obs.len())]);
     let p = softmax(&l);
     let a = if greedy {
